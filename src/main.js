@@ -61,7 +61,7 @@ function getBlockAtWorldPos(wx, wy, wz) {
 
 function buildChunkMeshes(cx, cz, chunk) {
   if (!chunk) return;
-  const { opaqueGeo, waterGeo } = mesher.generateGeometries(
+  const { opaqueGeo, waterGeo, tableTopGeo, tableSideGeo } = mesher.generateGeometries(
     chunk.data, cx, cz, getBlockAtWorldPos, config.aoEnabled, true
   );
   if (chunk.opaqueMesh) {
@@ -69,15 +69,35 @@ function buildChunkMeshes(cx, cz, chunk) {
     chunk.waterMesh.geometry.dispose();
     chunk.opaqueMesh.geometry = opaqueGeo;
     chunk.waterMesh.geometry = waterGeo;
+
+    if (chunk.tableTopMesh) {
+      chunk.tableTopMesh.geometry.dispose();
+      chunk.tableTopMesh.geometry = tableTopGeo;
+    }
+    if (chunk.tableSideMesh) {
+      chunk.tableSideMesh.geometry.dispose();
+      chunk.tableSideMesh.geometry = tableSideGeo;
+    }
   } else {
     const opaqueMesh = new THREE.Mesh(opaqueGeo, mesher.opaqueMaterial);
     const waterMesh = new THREE.Mesh(waterGeo, mesher.waterMaterial);
+    const tableTopMesh = new THREE.Mesh(tableTopGeo, mesher.tableTopMaterial);
+    const tableSideMesh = new THREE.Mesh(tableSideGeo, mesher.tableSideMaterial);
+
     opaqueMesh.position.set(cx * 16, 0, cz * 16);
     waterMesh.position.set(cx * 16, 0, cz * 16);
+    tableTopMesh.position.set(cx * 16, 0, cz * 16);
+    tableSideMesh.position.set(cx * 16, 0, cz * 16);
+
     scene.add(opaqueMesh);
     scene.add(waterMesh);
+    scene.add(tableTopMesh);
+    scene.add(tableSideMesh);
+
     chunk.opaqueMesh = opaqueMesh;
     chunk.waterMesh = waterMesh;
+    chunk.tableTopMesh = tableTopMesh;
+    chunk.tableSideMesh = tableSideMesh;
   }
   chunk.dirty = false;
 }
@@ -189,6 +209,14 @@ function clearLoadedWorld() {
       scene.remove(chunk.waterMesh);
       chunk.opaqueMesh.geometry.dispose();
       chunk.waterMesh.geometry.dispose();
+    }
+    if (chunk.tableTopMesh) {
+      scene.remove(chunk.tableTopMesh);
+      chunk.tableTopMesh.geometry.dispose();
+    }
+    if (chunk.tableSideMesh) {
+      scene.remove(chunk.tableSideMesh);
+      chunk.tableSideMesh.geometry.dispose();
     }
   }
   chunks.clear();
@@ -465,6 +493,14 @@ function updateChunks(budget = config.chunkUpdatesPerFrame) {
         scene.remove(chunk.waterMesh);
         chunk.opaqueMesh.geometry.dispose();
         chunk.waterMesh.geometry.dispose();
+      }
+      if (chunk.tableTopMesh) {
+        scene.remove(chunk.tableTopMesh);
+        chunk.tableTopMesh.geometry.dispose();
+      }
+      if (chunk.tableSideMesh) {
+        scene.remove(chunk.tableSideMesh);
+        chunk.tableSideMesh.geometry.dispose();
       }
       if (modifiedChunkKeys.has(key) && activeWorldData) {
         activeWorldData.modifiedChunks[key] = chunk.data;

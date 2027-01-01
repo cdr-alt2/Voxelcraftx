@@ -3,6 +3,7 @@ import { createTextureAtlas } from './TextureAtlas.js';
 
 const CHUNK_SIZE = 16;
 const CHUNK_HEIGHT = 64;
+const CRAFTING_TABLE_ID = 12;
 
 // [dx, dy, dz, shade, x0,y0,z0,ao0,u0,v0, x1,y1,z1,ao1,u1,v1, x2,y2,z2,ao2,u2,v2, x3,y3,z3,ao3,u3,v3]
 const FACES = [
@@ -38,18 +39,84 @@ export class ChunkMesher {
       map: this.atlas.texture,
       vertexColors: true
     });
-     this.waterMaterial = new THREE.MeshBasicMaterial({
+    this.waterMaterial = new THREE.MeshBasicMaterial({
       map: this.atlas.texture,
       vertexColors: true,
       transparent: true,
       opacity: 0.72,
       depthWrite: false
     });
+
+    this.applyCraftingTableTexture();
+    this.tableTopMaterial = new THREE.MeshBasicMaterial({
+      map: this.craftingTableTopTex,
+      vertexColors: true
+    });
+    this.tableSideMaterial = new THREE.MeshBasicMaterial({
+      map: this.craftingTableSideTex,
+      vertexColors: true
+    });
+  }
+
+  applyCraftingTableTexture() {
+    const makeTableCanvas = (isTop) => {
+      const c = document.createElement('canvas');
+      c.width = 16;
+      c.height = 16;
+      const ctx = c.getContext('2d');
+
+      // Base oak plank color
+      ctx.fillStyle = '#b87d3b';
+      ctx.fillRect(0, 0, 16, 16);
+
+      // Plank horizontal stripes & subtle wood grain
+      ctx.fillStyle = '#9c6428';
+      ctx.fillRect(0, 5, 16, 1);
+      ctx.fillRect(0, 11, 16, 1);
+
+      ctx.fillStyle = '#cf924c';
+      ctx.fillRect(0, 1, 16, 1);
+      ctx.fillRect(0, 7, 16, 1);
+      ctx.fillRect(0, 13, 16, 1);
+
+      // Border & crafting grid lines
+      ctx.strokeStyle = '#5c3814';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(0.5, 0.5, 15, 15);
+
+      if (isTop) {
+        ctx.beginPath();
+        ctx.moveTo(5.5, 2); ctx.lineTo(5.5, 14);
+        ctx.moveTo(10.5, 2); ctx.lineTo(10.5, 14);
+        ctx.moveTo(2, 5.5); ctx.lineTo(14, 5.5);
+        ctx.moveTo(2, 10.5); ctx.lineTo(14, 10.5);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = '#7d4e1d';
+        ctx.fillRect(4, 4, 8, 8);
+        ctx.strokeRect(4.5, 4.5, 7, 7);
+      }
+
+      return c;
+    };
+
+    const topTex = new THREE.CanvasTexture(makeTableCanvas(true));
+    topTex.magFilter = THREE.NearestFilter;
+    topTex.minFilter = THREE.NearestFilter;
+
+    const sideTex = new THREE.CanvasTexture(makeTableCanvas(false));
+    sideTex.magFilter = THREE.NearestFilter;
+    sideTex.minFilter = THREE.NearestFilter;
+
+    this.craftingTableTopTex = topTex;
+    this.craftingTableSideTex = sideTex;
   }
 
   generateGeometries(chunkData, cx, cz, getBlockAtWorldPos, aoEnabled = true, cullChunkBorders = true) {
     const opVerts = [], opColors = [], opUvs = [], opIdx = [];
     const waVerts = [], waColors = [], waUvs = [], waIdx = [];
+    const tblTopVerts = [], tblTopColors = [], tblTopUvs = [], tblTopIdx = [];
+    const tblSideVerts = [], tblSideColors = [], tblSideUvs = [], tblSideIdx = [];
 
     const cols = this.atlas.cols;
     const rows = this.atlas.rows;
@@ -64,10 +131,7 @@ export class ChunkMesher {
           if (blockType === 0) continue;
 
           const isWater = blockType === 7;
-          const verts = isWater ? waVerts : opVerts;
-          const colors = isWater ? waColors : opColors;
-          const uvs = isWater ? waUvs : opUvs;
-          const indices = isWater ? waIdx : opIdx;
+          const isTable = blockType === CRAFTING_TABLE_ID;
 
           for (let f = 0; f < 6; f++) {
             const face = FACES[f];
@@ -75,7 +139,7 @@ export class ChunkMesher {
             const ny = y + face.dy;
             const nz = z + face.dz;
 
-            if (ny < 0) continue; // Never render bottom bedrock underside
+            if (ny < 0) continue;
 
             let neighbor = 0;
             if (ny >= CHUNK_HEIGHT) {
@@ -86,22 +150,34 @@ export class ChunkMesher {
               neighbor = getBlockAtWorldPos(cx * CHUNK_SIZE + nx, ny, cz * CHUNK_SIZE + nz);
             }
 
-            // Visibility rules:
-            // - Water only renders faces touching Air (0)
-            // - Solid blocks render faces touching Air (0) OR Water (7) so underwater terrain is visible!
             if (isWater) {
               if (neighbor !== 0) continue;
             } else {
               if (neighbor !== 0 && neighbor !== 7) continue;
             }
 
-            const tileIdx = getTileIndex(blockType, f);
-            const col = tileIdx % cols;
-            const row = Math.floor(tileIdx / cols);
-            const u0 = col / cols + padU;
-            const u1 = (col + 1) / cols - padU;
-            const v0 = 1 - (row + 1) / rows + padV;
-            const v1 = 1 - row / rows - padV;
+            let verts, colors, uvs, indices, u0, u1, v0, v1;
+            if (isTable) {
+              const isTopFace = f === 0;
+              verts = isTopFace ? tblTopVerts : tblSideVerts;
+              colors = isTopFace ? tblTopColors : tblSideColors;
+              uvs = isTopFace ? tblTopUvs : tblSideUvs;
+              indices = isTopFace ? tblTopIdx : tblSideIdx;
+              u0 = 0; u1 = 1; v0 = 0; v1 = 1;
+            } else {
+              verts = isWater ? waVerts : opVerts;
+              colors = isWater ? waColors : opColors;
+              uvs = isWater ? waUvs : opUvs;
+              indices = isWater ? waIdx : opIdx;
+
+              const tileIdx = getTileIndex(blockType, f);
+              const col = tileIdx % cols;
+              const row = Math.floor(tileIdx / cols);
+              u0 = col / cols + padU;
+              u1 = (col + 1) / cols - padU;
+              v0 = 1 - (row + 1) / rows + padV;
+              v1 = 1 - row / rows - padV;
+            }
 
             const startIndex = verts.length / 3;
             const c = face.c;
@@ -109,7 +185,6 @@ export class ChunkMesher {
 
             for (let i = 0; i < 24; i += 6) {
               let vy = y + c[i + 1];
-              // Lower top water surface slightly like Minecraft
               if (isWater && c[i + 1] === 1) vy -= 0.12;
 
               verts.push(x + c[i], vy, z + c[i + 2]);
@@ -143,7 +218,9 @@ export class ChunkMesher {
 
     return {
       opaqueGeo: buildGeo(opVerts, opColors, opUvs, opIdx),
-      waterGeo: buildGeo(waVerts, waColors, waUvs, waIdx)
+      waterGeo: buildGeo(waVerts, waColors, waUvs, waIdx),
+      tableTopGeo: buildGeo(tblTopVerts, tblTopColors, tblTopUvs, tblTopIdx),
+      tableSideGeo: buildGeo(tblSideVerts, tblSideColors, tblSideUvs, tblSideIdx)
     };
   }
 }
