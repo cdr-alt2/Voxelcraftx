@@ -18,6 +18,8 @@ import { ScreenManager } from './TitleAndDeathScreens.js';
 import { MultiplayerUI, generateJoinCode } from './MultiplayerUI.js';
 import { NetworkManager } from './NetworkManager.js';
 
+const CRAFTING_TABLE_ID = 12;
+
 const config = new Config();
 if (config.renderDistance > 6) config.setRenderDistance(5);
 config.chunkUpdatesPerFrame = parseInt(localStorage.getItem('chunkUpdatesPerFrame')) || 2;
@@ -429,8 +431,14 @@ window.addEventListener('mousedown', (e) => {
   if (!target.hit) return;
 
   if (e.button === 2) {
+    if (target.blockId === CRAFTING_TABLE_ID && !e.shiftKey) {
+      crafting.open(true);
+      return;
+    }
+
     const placeId = ui.getSelectedBlockId();
-    if (placeId > 0) {
+    const itemMeta = ITEMS[placeId];
+    if (placeId > 0 && itemMeta?.isBlock) {
       const px = target.x + target.nx;
       const py = target.y + target.ny;
       const pz = target.z + target.nz;
