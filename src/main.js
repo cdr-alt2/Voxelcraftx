@@ -290,7 +290,7 @@ const net = new NetworkManager(scene, mesher.atlas, {
     commandConsole.log(`[MP] ${msg}`, 'system');
   },
   onWorldSeed: (seed) => {
-    if (!activeWorldData && typeof seed === 'number') {
+    if (typeof seed === 'number' && activeWorldData?.seed !== seed) {
       startWorldSession({
         id: `mp_${seed}`,
         name: `Room Seed ${seed}`,
