@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Chromebook Voxel</title>
+    <style>
+      body { margin: 0; overflow: hidden; font-family: monospace; user-select: none; }
+      .minecraft-ui { position: fixed; inset: 0; pointer-events: none; z-index: 1000; }
+      .performance-hud { position: absolute; top: 10px; left: 10px; background: rgba(0, 0, 0, 0.65); color: #fff; padding: 10px 14px; border-radius: 6px; font-size: 13px; line-height: 1.5; }
+      .crosshair { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 18px; height: 18px; }
+      .crosshair-hor { position: absolute; top: 50%; left: 0; width: 100%; height: 2px; background: #fff; box-shadow: 0 0 2px #000; transform: translateY(-50%); }
+      .crosshair-ver { position: absolute; left: 50%; top: 0; width: 2px; height: 100%; background: #fff; box-shadow: 0 0 2px #000; transform: translateX(-50%); }
+      .mc-hud-bottom { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 4px; }
+      .mc-status-row { width: 414px; display: flex; justify-content: space-between; font-size: 14px; text-shadow: 1px 1px 0 #000; }
+      .mc-hearts { color: #ff2e2e; letter-spacing: 1px; }
+      .mc-hunger { color: #d9822b; letter-spacing: 1px; }
+      .mc-xp-wrap { position: relative; width: 414px; height: 8px; background: #1e241e; border: 2px solid #000; box-sizing: border-box; }
+      .mc-xp-fill { height: 100%; background: #7cfc00; width: 35%; transition: width 0.15s; }
+      .mc-xp-level { position: absolute; top: -14px; left: 50%; transform: translateX(-50%); color: #7cfc00; font-weight: bold; font-size: 14px; text-shadow: 1px 1px 0 #000, -1px -1px 0 #000; }
+      .mc-hotbar { display: flex; background: rgba(20, 20, 20, 0.78); border: 2px solid #111; }
+      .mc-slot { position: relative; width: 44px; height: 44px; border: 2px solid #555; box-sizing: border-box; display: flex; align-items: center; justify-content: center; }
+      .mc-slot.selected { border: 3px solid #fff; background: rgba(255, 255, 255, 0.15); z-index: 2; }
+      .mc-block-icon { width: 24px; height: 24px; border: 1px solid rgba(0,0,0,0.5); box-shadow: inset -3px -3px 0 rgba(0,0,0,0.25), inset 3px 3px 0 rgba(255,255,255,0.2); }
+      .mc-slot-count { position: absolute; bottom: 1px; right: 3px; color: #fff; font-size: 11px; font-weight: bold; text-shadow: 1px 1px 0 #000; }
+      .mc-item-label { color: #fff; font-size: 13px; text-shadow: 1px 1px 0 #000; height: 16px; margin-bottom: 2px; }
+      .options-modal { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(22, 24, 28, 0.96); color: #fff; padding: 24px; border-radius: 10px; width: 380px; max-width: 90%; pointer-events: auto; display: none; z-index: 1001; font-family: sans-serif; border: 1px solid #333; }
+      .options-modal.visible { display: block; }
+      .options-modal h2 { margin: 0 0 16px; font-size: 18px; }
+      .option-group { margin-bottom: 14px; }
+      .option-title { font-size: 13px; margin-bottom: 6px; color: #ccc; display: flex; justify-content: space-between; }
+      .slider { width: 100%; accent-color: #4CAF50; cursor: pointer; }
+      .toggle-button { background: #444; border: none; color: #fff; padding: 8px 12px; border-radius: 4px; cursor: pointer; margin-right: 6px; font-size: 12px; }
+      .toggle-button.active { background: #4CAF50; }
+      .select-dropdown { background: #333; color: #fff; border: 1px solid #555; padding: 6px 10px; border-radius: 4px; width: 100%; }
+      .resume-button { background: #4CAF50; color: #fff; border: none; padding: 10px; border-radius: 5px; cursor: pointer; width: 100%; font-size: 14px; font-weight: bold; margin-top: 10px; }
+    </style>
+  </head>
+  <body>
+    <div class="minecraft-ui">
+      <div class="performance-hud">
+        <div>FPS: <span id="fps">0</span> (<span id="frameTime">0</span> ms)</div>
+        <div>Draw Calls: <span id="calls">0</span></div>
+        <div>Triangles: <span id="triangles">0</span></div>
+        <div>Loaded Chunks: <span id="chunks">0</span></div>
+        <div>XYZ: <span id="pos">0, 0, 0</span></div>
+        <div>Mode [F]: <span id="flyMode">Fly</span> | LMB: Break | RMB: Place</div>
+      </div>
+      <div class="crosshair">
+        <div class="crosshair-hor"></div>
+        <div class="crosshair-ver"></div>
+      </div>
+      <div class="mc-hud-bottom">
+        <div class="mc-item-label" id="mcItemLabel">Grass</div>
+        <div class="mc-status-row">
+          <div class="mc-hearts" id="mcHearts">♥♥♥♥♥♥♥♥♥♥</div>
+          <div class="mc-hunger" id="mcHunger">🍗🍗🍗🍗🍗🍗🍗🍗🍗🍗</div>
+        </div>
+        <div class="mc-xp-wrap">
+          <div class="mc-xp-level" id="mcXpLevel">1</div>
+          <div class="mc-xp-fill" id="mcXpFill"></div>
+        </div>
+        <div class="mc-hotbar" id="mcHotbar"></div>
+      </div>
+    </div>
+
+    <div class="options-modal" id="optionsModal">
+      <h2>Video & Performance Options</h2>
+      <div class="option-group">
+        <div class="option-title"><span>Render Distance</span><span id="renderDistanceValue">4</span></div>
+        <input type="range" min="2" max="12" step="1" value="4" class="slider" id="renderDistanceSlider">
+      </div>
+      <div class="option-group">
+        <div class="option-title"><span>Resolution Scale</span><span id="resolutionScaleValue">0.85</span></div>
+        <input type="range" min="0.5" max="1.0" step="0.05" value="0.85" class="slider" id="resolutionScaleSlider">
+      </div>
+      <div class="option-group">
+        <div class="option-title"><span>FOV</span><span id="fovValue">75</span></div>
+        <input type="range" min="60" max="110" step="1" value="75" class="slider" id="fovSlider">
+      </div>
+      <div class="option-group">
+        <div class="option-title"><span>Mouse Sensitivity</span><span id="sensitivityValue">1.0</span></div>
+        <input type="range" min="0.2" max="3.0" step="0.1" value="1.0" class="slider" id="sensitivitySlider">
+      </div>
+      <div class="option-group">
+        <div class="option-title"><span>FPS Cap</span></div>
+        <select class="select-dropdown" id="fpsCapSelect">
+          <option value="0">Unlimited</option>
+          <option value="60" selected>60 FPS</option>
+          <option value="30">30 FPS</option>
+        </select>
+      </div>
+      <div class="option-group">
+        <button class="toggle-button active" id="fogToggle">Fog: ON</button>
+        <button class="toggle-button active" id="aoToggle">AO: ON</button>
+      </div>
+      <button class="resume-button" id="resumeButton">Resume Game</button>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
