@@ -20,6 +20,52 @@ import { NetworkManager } from './NetworkManager.js';
 
 const CRAFTING_TABLE_ID = 12;
 
+const KEYBINDS_STORAGE_KEY = 'microblock_keybinds_v1';
+const DEFAULT_KEYBINDS = {
+  place: 'KeyF' // Change anytime via setKeybind('place', 'KeyR') or UI
+};
+
+function loadKeybinds() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEYBINDS_STORAGE_KEY) || '{}');
+    return { ...DEFAULT_KEYBINDS, ...saved };
+  } catch {
+    return { ...DEFAULT_KEYBINDS };
+  }
+}
+
+let keybinds = loadKeybinds();
+
+function setKeybind(action, code) {
+  keybinds[action] = code;
+  localStorage.setItem(KEYBINDS_STORAGE_KEY, JSON.stringify(keybinds));
+}
+
+function triggerPlaceAction(openCraftingIfTable = true) {
+  if (!gameActive || player.menuOpen) return;
+  const target = raycaster.hitResult;
+  if (!target?.hit) return;
+
+  if (openCraftingIfTable && target.blockId === CRAFTING_TABLE_ID) {
+    crafting.open(true);
+    return;
+  }
+
+  const placeId = ui.getSelectedBlockId();
+  const itemMeta = ITEMS[placeId];
+  if (placeId > 0 && itemMeta?.isBlock) {
+    const px = target.x + target.nx;
+    const py = target.y + target.ny;
+    const pz = target.z + target.nz;
+    if (!player.overlapsBlock(px, py, pz)) {
+      setBlockAtWorldPos(px, py, pz, placeId, true);
+      if (player.gamemode === 'survival') ui.consumeSelectedBlock();
+      sound.playPlace(placeId);
+      handModel.swing();
+    }
+  }
+}
+
 const config = new Config();
 if (config.renderDistance > 6) config.setRenderDistance(5);
 config.chunkUpdatesPerFrame = parseInt(localStorage.getItem('chunkUpdatesPerFrame')) || 2;
@@ -33,7 +79,7 @@ scene.background = new THREE.Color(SKY_COLOR);
 const camera = new THREE.PerspectiveCamera(config.fov, window.innerWidth / window.innerHeight, 0.1, 400);
 scene.add(camera);
 
-const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2) * config.resolutionScale);
 document.body.appendChild(renderer.domElement);
@@ -459,25 +505,126 @@ window.addEventListener('mousedown', (e) => {
   if (!target.hit) return;
 
   if (e.button === 2) {
-    if (target.blockId === CRAFTING_TABLE_ID && !e.shiftKey) {
-      crafting.open(true);
-      return;
-    }
-
-    const placeId = ui.getSelectedBlockId();
-    const itemMeta = ITEMS[placeId];
-    if (placeId > 0 && itemMeta?.isBlock) {
-      const px = target.x + target.nx;
-      const py = target.y + target.ny;
-      const pz = target.z + target.nz;
-      if (!player.overlapsBlock(px, py, pz)) {
-        setBlockAtWorldPos(px, py, pz, placeId, true);
-        if (player.gamemode === 'survival') ui.consumeSelectedBlock();
-        sound.playPlace(placeId);
-      }
-    }
+    triggerPlaceAction(!e.shiftKey);
   }
 });
+
+const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+let activeLookTouchId = null;
+let lastTouchX = 0;
+let lastTouchY = 0;
+
+renderer.domElement.style.touchAction = 'none';
+
+renderer.domElement.addEventListener('touchstart', (e) => {
+  sound.unlock();
+  if (!gameActive || player.menuOpen || activeLookTouchId !== null) return;
+  const t = e.changedTouches[0];
+  activeLookTouchId = t.identifier;
+  lastTouchX = t.clientX;
+  lastTouchY = t.clientY;
+}, { passive: true });
+
+renderer.domElement.addEventListener('touchmove', (e) => {
+  if (!gameActive || player.menuOpen || activeLookTouchId === null) return;
+  for (const t of e.changedTouches) {
+    if (t.identifier === activeLookTouchId) {
+      const dx = t.clientX - lastTouchX;
+      const dy = t.clientY - lastTouchY;
+      lastTouchX = t.clientX;
+      lastTouchY = t.clientY;
+
+      const sensitivity = 0.004;
+      player.yaw -= dx * sensitivity;
+      player.pitch = Math.max(
+        -Math.PI / 2 + 0.01,
+        Math.min(Math.PI / 2 - 0.01, player.pitch - dy * sensitivity)
+      );
+      handModel.swing();
+      break;
+    }
+  }
+}, { passive: true });
+
+function endLookTouch(e) {
+  for (const t of e.changedTouches) {
+    if (t.identifier === activeLookTouchId) {
+      activeLookTouchId = null;
+      break;
+    }
+  }
+}
+
+renderer.domElement.addEventListener('touchend', endLookTouch);
+renderer.domElement.addEventListener('touchcancel', endLookTouch);
+
+window.addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  if (!gameActive || player.menuOpen || document.pointerLockElement !== renderer.domElement) return;
+
+  if (e.code === keybinds.place) {
+    e.preventDefault();
+    triggerPlaceAction(true);
+  }
+});
+
+function createTouchControls() {
+  if (!isTouchDevice) return;
+
+  const pad = document.createElement('div');
+  pad.id = 'touch-controls';
+  pad.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:20;user-select:none;';
+
+  const makeBtn = (label, styleText) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = label;
+    btn.style.cssText = `pointer-events:auto;position:fixed;padding:12px 16px;font-size:15px;border-radius:10px;border:1px solid rgba(255,255,255,0.35);background:rgba(0,0,0,0.45);color:#fff;touch-action:none;${styleText}`;
+    return btn;
+  };
+
+  const holdKey = (btn, code) => {
+    const down = (ev) => { ev.preventDefault(); player.keys[code] = true; };
+    const up = (ev) => { ev.preventDefault(); player.keys[code] = false; };
+    btn.addEventListener('touchstart', down);
+    btn.addEventListener('touchend', up);
+    btn.addEventListener('touchcancel', up);
+  };
+
+  const wBtn = makeBtn('W', 'left:74px;bottom:130px;');
+  const aBtn = makeBtn('A', 'left:20px;bottom:76px;');
+  const sBtn = makeBtn('S', 'left:74px;bottom:22px;');
+  const dBtn = makeBtn('D', 'left:128px;bottom:76px;');
+  holdKey(wBtn, 'KeyW');
+  holdKey(aBtn, 'KeyA');
+  holdKey(sBtn, 'KeyS');
+  holdKey(dBtn, 'KeyD');
+
+  const jumpBtn = makeBtn('Jump', 'right:24px;bottom:130px;');
+  holdKey(jumpBtn, 'Space');
+
+  const mineBtn = makeBtn('Mine', 'right:104px;bottom:76px;');
+  mineBtn.addEventListener('touchstart', (ev) => {
+    ev.preventDefault();
+    if (!gameActive || player.menuOpen) return;
+    miner.isMining = true;
+    handModel.swing();
+  });
+  const stopMine = (ev) => { ev.preventDefault(); miner.isMining = false; };
+  mineBtn.addEventListener('touchend', stopMine);
+  mineBtn.addEventListener('touchcancel', stopMine);
+
+  const placeBtn = makeBtn('Place', 'right:24px;bottom:76px;');
+  placeBtn.addEventListener('touchstart', (ev) => {
+    ev.preventDefault();
+    triggerPlaceAction(true);
+  });
+
+  pad.append(wBtn, aBtn, sBtn, dBtn, jumpBtn, mineBtn, placeBtn);
+  document.body.appendChild(pad);
+}
+
+createTouchControls();
 
 window.addEventListener('contextmenu', (e) => e.preventDefault());
 
