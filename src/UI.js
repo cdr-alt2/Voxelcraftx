@@ -1,4 +1,5 @@
 import { renderHeartsAndHunger } from './StatusIcons.js';
+import { ITEMS } from './CraftingSystem.js';
 
 export class UI {
   constructor(config, callbacks) {
