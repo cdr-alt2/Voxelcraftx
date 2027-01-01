@@ -64,7 +64,7 @@ export class CommandConsole {
 
     this.inputWrap = document.createElement('div');
     this.inputWrap.className = 'mc-chat-input-wrap';
-    this.inputWrap.innerHTML = `<input type="text" class="mc-chat-input" id="mcChatInput" placeholder="Type a command (e.g. /gamemode creative, /tp 0 40 0, /help)..." autocomplete="off" />`;
+    this.inputWrap.innerHTML = `<input type="text" class="mc-chat-input" id="mcChatInput" placeholder="Type a message or command (/host, /join, /gamemode, /tp, /help)..." autocomplete="off" />`;
 
     document.body.appendChild(this.logEl);
     document.body.appendChild(this.inputWrap);
@@ -164,7 +164,9 @@ export class CommandConsole {
 
   execute(raw) {
     if (!raw.startsWith('/')) {
-      this.log(`<Player> ${raw}`);
+      const sender = this.callbacks.getUsername?.() || 'Player';
+      this.log(`<${sender}> ${raw}`);
+      this.callbacks.onSendChat?.(raw);
       return;
     }
 
@@ -172,7 +174,18 @@ export class CommandConsole {
     const cmd = parts[0].toLowerCase();
 
     if (cmd === 'help') {
-      this.log('Commands: /gamemode <survival|creative|spectator>, /tp <x> <y> <z>, /give <block> [count], /clear, /heal, /kill', 'system');
+      this.log('Commands: /host [code], /join <code> <url> [name], /gamemode <survival|creative|spectator>, /tp <x> <y> <z>, /give <block> [count], /clear, /heal, /kill', 'system');
+    } else if (cmd === 'host') {
+      this.callbacks.onHostRoom?.(parts[1] || '');
+    } else if (cmd === 'join') {
+      const code = parts[1];
+      const url = parts[2];
+      const name = parts[3];
+      if (!code || !url) {
+        this.log('Usage: /join <CODE> <ws://or-wss://url> [name]', 'error');
+        return;
+      }
+      this.callbacks.onJoinRoom?.({ room: code.toUpperCase(), url, name });
     } else if (cmd === 'gamemode' || cmd === 'gm') {
       const modeArg = (parts[1] || '').toLowerCase();
       let mode = null;

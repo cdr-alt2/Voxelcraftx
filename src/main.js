@@ -15,6 +15,8 @@ import { CommandConsole } from './CommandConsole.js';
 import { MiningController } from './MiningController.js';
 import { SaveManager } from './SaveManager.js';
 import { ScreenManager } from './TitleAndDeathScreens.js';
+import { MultiplayerUI, generateJoinCode } from './MultiplayerUI.js';
+import { NetworkManager } from './NetworkManager.js';
 
 const config = new Config();
 if (config.renderDistance > 6) config.setRenderDistance(5);
@@ -78,7 +80,7 @@ function buildChunkMeshes(cx, cz, chunk) {
   chunk.dirty = false;
 }
 
-function setBlockAtWorldPos(wx, wy, wz, newId) {
+function setBlockAtWorldPos(wx, wy, wz, newId, broadcast = true) {
   if (wy < 1 || wy >= 64) return;
   const cx = Math.floor(wx / 16);
   const cz = Math.floor(wz / 16);
@@ -95,6 +97,10 @@ function setBlockAtWorldPos(wx, wy, wz, newId) {
   if (lx === 15) buildChunkMeshes(cx + 1, cz, chunks.get(`${cx + 1},${cz}`));
   if (lz === 0) buildChunkMeshes(cx, cz - 1, chunks.get(`${cx},${cz - 1}`));
   if (lz === 15) buildChunkMeshes(cx, cz + 1, chunks.get(`${cx},${cz + 1}`));
+
+  if (broadcast && typeof net !== 'undefined') {
+    net.sendBlockChange(wx, wy, wz, newId);
+  }
 }
 
 const player = new Player(camera, renderer.domElement, config, getBlockAtWorldPos);
@@ -198,59 +204,61 @@ function applyGamemodeState(mode) {
   if (xpWrap) xpWrap.style.visibility = mode === 'survival' ? 'visible' : 'hidden';
 }
 
+function startWorldSession(worldData) {
+  sound.unlock();
+  clearLoadedWorld();
+  activeWorldData = worldData;
+  worldGen = new WorldGen(worldData.seed);
+
+  if (worldData.modifiedChunks) {
+    for (const [key, data] of Object.entries(worldData.modifiedChunks)) {
+      chunks.set(key, { data: new Uint8Array(data), opaqueMesh: null, waterMesh: null, dirty: true });
+      modifiedChunkKeys.add(key);
+    }
+  }
+
+  applyGamemodeState(worldData.gamemode || 'survival');
+
+  if (worldData.hotbar) {
+    ui.hotbar = worldData.hotbar;
+    ui.renderHotbar();
+  } else {
+    for (let i = 0; i < ui.hotbar.length; i++) {
+      ui.hotbar[i] = { id: 0, name: 'Empty', color: 'transparent', count: 0 };
+    }
+    ui.renderHotbar();
+  }
+
+  if (worldData.player) {
+    player.position.set(worldData.player.x, worldData.player.y, worldData.player.z);
+    player.yaw = worldData.player.yaw || 0;
+    player.pitch = worldData.player.pitch || 0;
+    ui.xpLevel = worldData.player.xpLevel ?? 1;
+    ui.xpProgress = worldData.player.xpProgress ?? 0.35;
+    document.getElementById('mcXpLevel').textContent = ui.xpLevel;
+    document.getElementById('mcXpFill').style.width = `${Math.round(ui.xpProgress * 100)}%`;
+    ui.healAll();
+    ui.health = worldData.player.health ?? 20;
+    ui.damage(0);
+    updateChunks(24);
+  } else {
+    player.position.set(8.5, 42, 8.5);
+    updateChunks(24);
+    let sy = 60;
+    while (sy > 18 && getBlockAtWorldPos(8, sy, 8) === 0) sy--;
+    player.position.set(8.5, sy + 1.05, 8.5);
+    ui.healAll();
+  }
+
+  if (config.maxMobs > 0) mobManager.spawnNear(player.position, config.maxMobs);
+  player.menuOpen = false;
+  gameActive = true;
+  renderer.domElement.requestPointerLock?.();
+}
+
 const screens = new ScreenManager(saveManager, {
   onOpenOptions: () => ui.openOptionsModal(),
-  onStartWorld: (worldData) => {
-    sound.unlock();
-    clearLoadedWorld();
-    activeWorldData = worldData;
-    worldGen = new WorldGen(worldData.seed);
-
-    if (worldData.modifiedChunks) {
-      for (const [key, data] of Object.entries(worldData.modifiedChunks)) {
-        chunks.set(key, { data: new Uint8Array(data), opaqueMesh: null, waterMesh: null, dirty: true });
-        modifiedChunkKeys.add(key);
-      }
-    }
-
-    applyGamemodeState(worldData.gamemode || 'survival');
-
-    if (worldData.hotbar) {
-      ui.hotbar = worldData.hotbar;
-      ui.renderHotbar();
-    } else {
-      for (let i = 0; i < ui.hotbar.length; i++) {
-        ui.hotbar[i] = { id: 0, name: 'Empty', color: 'transparent', count: 0 };
-      }
-      ui.renderHotbar();
-    }
-
-    if (worldData.player) {
-      player.position.set(worldData.player.x, worldData.player.y, worldData.player.z);
-      player.yaw = worldData.player.yaw || 0;
-      player.pitch = worldData.player.pitch || 0;
-      ui.xpLevel = worldData.player.xpLevel ?? 1;
-      ui.xpProgress = worldData.player.xpProgress ?? 0.35;
-      document.getElementById('mcXpLevel').textContent = ui.xpLevel;
-      document.getElementById('mcXpFill').style.width = `${Math.round(ui.xpProgress * 100)}%`;
-      ui.healAll();
-      ui.health = worldData.player.health ?? 20;
-      ui.damage(0);
-      updateChunks(24);
-    } else {
-      player.position.set(8.5, 42, 8.5);
-      updateChunks(24);
-      let sy = 60;
-      while (sy > 18 && getBlockAtWorldPos(8, sy, 8) === 0) sy--;
-      player.position.set(8.5, sy + 1.05, 8.5);
-      ui.healAll();
-    }
-
-    if (config.maxMobs > 0) mobManager.spawnNear(player.position, config.maxMobs);
-    player.menuOpen = false;
-    gameActive = true;
-    renderer.domElement.requestPointerLock?.();
-  },
+  onStartWorld: (worldData) => startWorldSession(worldData),
   onRespawn: () => {
     let sy = 60;
     while (sy > 18 && getBlockAtWorldPos(8, sy, 8) === 0) sy--;
@@ -276,13 +284,90 @@ player.onFallDamage = (dmg) => {
   sound.playBreak(2);
 };
 
+const net = new NetworkManager(scene, mesher.atlas, {
+  onStatus: (msg) => {
+    mpUI.setStatus(msg);
+    commandConsole.log(`[MP] ${msg}`, 'system');
+  },
+  onWorldSeed: (seed) => {
+    if (!activeWorldData && typeof seed === 'number') {
+      startWorldSession({
+        id: `mp_${seed}`,
+        name: `Room Seed ${seed}`,
+        seed,
+        gamemode: 'survival',
+        modifiedChunks: {}
+      });
+    }
+  },
+  onPeerJoin: (name) => commandConsole.log(`${name} joined the room.`, 'system'),
+  onPeerLeave: (name) => commandConsole.log(`${name} left the room.`, 'system'),
+  onRemoteBlock: (x, y, z, id) => {
+    setBlockAtWorldPos(x, y, z, id, false);
+  },
+  onLocalHit: (dmg) => {
+    ui.damage(dmg);
+    sound.playBreak(2);
+  },
+  onChat: (sender, text) => {
+    if (sender !== net.username) {
+      commandConsole.log(`<${sender}> ${text}`);
+    }
+  }
+});
+
+const mpUI = new MultiplayerUI({
+  onHost: ({ url, name, room }) => {
+    const seed = activeWorldData?.seed ?? 1337;
+    if (!activeWorldData) {
+      startWorldSession({
+        id: `host_${room}`,
+        name: `Room ${room}`,
+        seed,
+        gamemode: 'survival',
+        modifiedChunks: {}
+      });
+    }
+    net.connect(url, { username: name, room, seed });
+    mpUI.setStatus(`Hosting code ${room} (Seed ${seed})`);
+    commandConsole.log(`Hosting room code ${room}. Share this code with friends!`, 'system');
+  },
+  onJoin: ({ url, name, room }) => {
+    net.connect(url, { username: name, room });
+    mpUI.setStatus(`Joining code ${room}...`);
+  },
+  onDisconnect: () => {
+    net.disconnect();
+    mpUI.setStatus('Disconnected');
+  },
+  onOpenChange: (open) => {
+    player.menuOpen = open;
+    if (open) player.keys = {};
+  }
+});
+
 const commandConsole = new CommandConsole({
-  isMenuOpen: () => !gameActive || ui.optionsModal.classList.contains('visible'),
+  isMenuOpen: () => !gameActive || ui.optionsModal.classList.contains('visible') || mpUI.isOpen,
   onOpenStateChange: (isOpen) => {
     player.menuOpen = isOpen;
     if (isOpen) player.keys = {};
   },
   getPlayerPos: () => player.position,
+  getUsername: () => net.connected ? net.username : (mpUI.nameInput?.value?.trim() || 'Player'),
+  onSendChat: (text) => net.sendChat(text),
+  onHostRoom: (requestedCode) => {
+    const code = (requestedCode || generateJoinCode()).toUpperCase();
+    mpUI.codeInput.value = code;
+    const vals = mpUI.getFormValues();
+    mpUI.callbacks.onHost?.(vals);
+  },
+  onJoinRoom: ({ room, url, name }) => {
+    if (url) mpUI.urlInput.value = url;
+    if (name) mpUI.nameInput.value = name;
+    mpUI.codeInput.value = room;
+    const vals = mpUI.getFormValues();
+    mpUI.callbacks.onJoin?.(vals);
+  },
   onGamemodeChange: (mode) => {
     applyGamemodeState(mode);
     if (mode === 'creative') commandConsole.log('Double-tap Space to fly!', 'system');
@@ -306,14 +391,13 @@ const commandConsole = new CommandConsole({
 });
 
 const crafting = new CraftingUI(ui, {
-  isBlocked: () => !gameActive || ui.optionsModal.classList.contains('visible') || commandConsole.isOpen,
+  isBlocked: () => !gameActive || ui.optionsModal.classList.contains('visible') || commandConsole.isOpen || mpUI.isOpen,
   onStateChange: (isOpen) => {
     player.menuOpen = isOpen;
     if (isOpen) player.keys = {};
   },
   onCraftSuccess: () => sound.playPickup()
 });
-
 
 window.addEventListener('mouseup', (e) => {
   if (e.button === 0) miner.isMining = false;
@@ -325,6 +409,10 @@ window.addEventListener('mousedown', (e) => {
   if (e.button === 0 || e.button === 2) handModel.swing();
 
   if (e.button === 0) {
+    if (net.tryHitPeer(camera, 2)) {
+      sound.playBreak(2);
+      return;
+    }
     const hitMob = mobManager.tryHitMob(camera, (type, pos) => {
       dropManager.spawn(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z), type === 'pig' ? 4 : 6);
       sound.playPickup();
@@ -347,7 +435,7 @@ window.addEventListener('mousedown', (e) => {
       const py = target.y + target.ny;
       const pz = target.z + target.nz;
       if (!player.overlapsBlock(px, py, pz)) {
-        setBlockAtWorldPos(px, py, pz, placeId);
+        setBlockAtWorldPos(px, py, pz, placeId, true);
         if (player.gamemode === 'survival') ui.consumeSelectedBlock();
         sound.playPlace(placeId);
       }
@@ -446,7 +534,7 @@ function animate(now) {
       player.gamemode,
       (target) => {
         const brokenId = target.blockId;
-        setBlockAtWorldPos(target.x, target.y, target.z, 0);
+        setBlockAtWorldPos(target.x, target.y, target.z, 0, true);
         if (player.gamemode === 'survival') dropManager.spawn(target.x, target.y, target.z, brokenId);
         sound.playBreak(brokenId);
       },
@@ -459,6 +547,7 @@ function animate(now) {
     if (config.maxMobs > 0) {
       mobManager.update(dt, player.position);
     }
+    net.update(dt, player, ui.getSelectedBlockId(), handModel.isSwinging);
     updateFog();
     updateChunks(config.chunkUpdatesPerFrame);
     renderer.render(scene, camera);
