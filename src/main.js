@@ -1,3 +1,5 @@
+import { CraftingUI, ITEMS } from './CraftingSystem.js';
+import { CloudManager } from './CloudManager.js';
 import * as THREE from 'three';
 import { Config } from './Config.js';
 import { WorldGen } from './WorldGen.js';
@@ -101,6 +103,7 @@ const dropManager = new DroppedItemManager(scene, mesher.atlas, getBlockAtWorldP
 const mobManager = new MobManager(scene, getBlockAtWorldPos);
 const handModel = new HandViewModel(camera, mesher.atlas);
 const miner = new MiningController(scene);
+const clouds = new CloudManager(scene);
 
 function updateFog() {
   if (player.eyesUnderwater) {
@@ -302,6 +305,16 @@ const commandConsole = new CommandConsole({
   onRespawn: () => ui.damage(20)
 });
 
+const crafting = new CraftingUI(ui, {
+  isBlocked: () => !gameActive || ui.optionsModal.classList.contains('visible') || commandConsole.isOpen,
+  onStateChange: (isOpen) => {
+    player.menuOpen = isOpen;
+    if (isOpen) player.keys = {};
+  },
+  onCraftSuccess: () => sound.playPickup()
+});
+
+
 window.addEventListener('mouseup', (e) => {
   if (e.button === 0) miner.isMining = false;
 });
@@ -415,6 +428,7 @@ function animate(now) {
     const prevX = player.position.x;
     const prevZ = player.position.z;
     player.update(dt);
+    clouds.update(dt, player.position);
     const horizSpeed = Math.hypot(player.velocity.x, player.velocity.z);
     handModel.update(dt, ui.getSelectedBlockId(), horizSpeed, player.grounded, player.flyMode);
     if (!player.flyMode && (player.grounded || player.inWater)) {

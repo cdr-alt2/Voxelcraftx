@@ -173,6 +173,8 @@ export class MobManager {
 
     for (let i = 0; i < this.mobs.length; i++) {
       const m = this.mobs[i];
+      if (m.hurtTimer > 0) continue;
+
       const cx = m.group.position.x;
       const cy = m.group.position.y + 0.55;
       const cz = m.group.position.z;
@@ -194,7 +196,7 @@ export class MobManager {
     if (!closestMob) return false;
 
     closestMob.hp -= 4;
-    closestMob.hurtTimer = 0.25;
+    closestMob.hurtTimer = 0.5;
     closestMob.vx = this.rayDir.x * 7.5;
     closestMob.vz = this.rayDir.z * 7.5;
     closestMob.vy = 4.5;

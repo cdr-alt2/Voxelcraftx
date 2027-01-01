@@ -89,9 +89,8 @@ export class UI {
     return slot && slot.count > 0 ? slot.id : 0;
   }
 
-  addBlockToInventory(blockId) {
-    const names = { 1: 'Grass', 2: 'Dirt', 3: 'Stone', 4: 'Sand', 5: 'Wood', 6: 'Leaves', 8: 'Bedrock', 9: 'Coal Ore', 10: 'Iron Ore', 11: 'Diamond Ore' };
-    const colors = { 1: '#4da33b', 2: '#865934', 3: '#787878', 4: '#e6d08e', 5: '#6b4423', 6: '#2b8236', 8: '#2e2e2e', 9: '#1c1c1c', 10: '#d8af93', 11: '#4ee2ec' };
+    addBlockToInventory(blockId) {
+    const info = ITEMS[blockId] || { name: 'Block', color: '#888' };
 
     this.xpProgress += 0.08;
     if (this.xpProgress >= 1) {
@@ -105,12 +104,13 @@ export class UI {
     if (!slot) slot = this.hotbar.find(s => s.id === 0 || s.count === 0);
     if (slot) {
       slot.id = blockId;
-      slot.name = names[blockId] || 'Block';
-      slot.color = colors[blockId] || '#888';
+      slot.name = info.name;
+      slot.color = info.color;
       slot.count++;
       this.renderHotbar();
     }
   }
+
 
   consumeSelectedBlock() {
     const slot = this.hotbar[this.selectedSlot];
