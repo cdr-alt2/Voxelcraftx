@@ -704,19 +704,97 @@ const commandConsole = new CommandConsole({
   getPlayerPos: () => player.position,
   getUsername: () => net.connected ? net.username : (mpUI.nameInput?.value?.trim() || 'Player'),
   onSendChat: (text) => net.sendChat(text),
-  onWeatherChange: (mode) => weather.setWeather(mode),
-  onTimeChange: (t) => { dayNight.timeOfDay = t === 'day' ? 0.22 : 0.72; },
+  onWeatherChange: (mode, dur) => weather.setWeather(mode, dur),
+  onTimeSet: (frac) => { dayNight.timeOfDay = frac; },
+  onTimeAdd: (frac) => { dayNight.timeOfDay = (dayNight.timeOfDay + frac + 10) % 1; },
+  onToggleFly: () => {
+    player.flyMode = !player.flyMode;
+    player.velocity.y = 0;
+    player.fallDistance = 0;
+    return player.flyMode;
+  },
+  onSpawnTeleport: () => {
+    const safeY = findSafeSpawnY(8.5, 8.5);
+    player.position.set(8.5, safeY, 8.5);
+    player.velocity.set(0, 0, 0);
+    player.fallDistance = 0;
+    updateChunks(24);
+  },
+  getSeed: () => activeWorldData?.seed ?? worldGen.seed,
+  getPosInfo: () => {
+    const bx = Math.floor(player.position.x);
+    const by = Math.floor(player.position.y);
+    const bz = Math.floor(player.position.z);
+    const biome = worldGen.getBiome(bx, bz);
+    const hr = Math.floor((dayNight.timeOfDay * 24 + 6) % 24);
+    return `XYZ: ${bx}, ${by}, ${bz} | Biome: ${biome} | Clock: ${String(hr).padStart(2, '0')}:00`;
+  },
+  onFeed: () => {
+    ui.hunger = 20;
+    ui.saturation = 20;
+    ui.damage(0);
+  },
+  onXp: (mode, amt) => {
+    ui.xpLevel = mode === 'add' ? Math.max(0, ui.xpLevel + amt) : Math.max(0, amt);
+    document.getElementById('mcXpLevel').textContent = ui.xpLevel;
+  },
+  onSetBlock: (x, y, z, id) => setBlockAtWorldPos(x, y, z, id, true),
+  onFill: (x1, y1, z1, x2, y2, z2, id) => {
+    const minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
+    const minY = Math.max(MIN_Y + 1, Math.min(y1, y2)), maxY = Math.min(MAX_Y - 1, Math.max(y1, y2));
+    const minZ = Math.min(z1, z2), maxZ = Math.max(z1, z2);
+    const vol = (maxX - minX + 1) * (maxY - minY + 1) * (maxZ - minZ + 1);
+    if (vol > 4096) return 0;
+    const dirty = new Set();
+    let count = 0;
+    for (let x = minX; x <= maxX; x++) {
+      for (let y = minY; y <= maxY; y++) {
+        for (let z = minZ; z <= maxZ; z++) {
+          const cx = Math.floor(x / 16), cz = Math.floor(z / 16);
+          const key = `${cx},${cz}`;
+          const chunk = chunks.get(key);
+          if (!chunk) continue;
+          const lx = ((x % 16) + 16) % 16;
+          const lz = ((z % 16) + 16) % 16;
+          const ly = y - MIN_Y;
+          chunk.data[lx * CHUNK_HEIGHT * 16 + ly * 16 + lz] = id;
+          modifiedChunkKeys.add(key);
+          dirty.add(key);
+          if (lx === 0) dirty.add(`${cx - 1},${cz}`);
+          if (lx === 15) dirty.add(`${cx + 1},${cz}`);
+          if (lz === 0) dirty.add(`${cx},${cz - 1}`);
+          if (lz === 15) dirty.add(`${cx},${cz + 1}`);
+          count++;
+        }
+      }
+    }
+    for (const key of dirty) {
+      const [cx, cz] = key.split(',').map(Number);
+      buildChunkMeshes(cx, cz, chunks.get(key));
+    }
+    return count;
+  },
+  onKillMobs: (target) => {
+    let removed = 0;
+    for (let i = mobManager.mobs.length - 1; i >= 0; i--) {
+      const m = mobManager.mobs[i];
+      if (target === 'hostiles' && !m.hostile) continue;
+      scene.remove(m.group);
+      mobManager.mobs.splice(i, 1);
+      removed++;
+    }
+    return removed;
+  },
   onSummon: (mobType) => {
     const fwd = new THREE.Vector3();
     camera.getWorldDirection(fwd);
     fwd.y = 0;
     if (fwd.lengthSq() < 0.01) fwd.set(0, 0, -1);
     fwd.normalize();
-    const sx = player.position.x + fwd.x * 6;
-    const sz = player.position.z + fwd.z * 6;
-    let sy = MAX_Y - 2;
-    while (sy > 62 && getBlockAtWorldPos(Math.floor(sx), sy, Math.floor(sz)) === 0) sy--;
-    mobManager.spawnType(mobType, { x: sx, y: sy + 1, z: sz });
+    const sx = player.position.x + fwd.x * (5 + Math.random() * 2);
+    const sz = player.position.z + fwd.z * (5 + Math.random() * 2);
+    const sy = findSafeSpawnY(sx, sz);
+    mobManager.spawnType(mobType, { x: sx, y: sy, z: sz });
   },
   onHostRoom: (requestedCode) => {
     const code = (requestedCode || generateJoinCode()).toUpperCase();
@@ -831,15 +909,18 @@ renderer.domElement.style.touchAction = 'none';
 
 renderer.domElement.addEventListener('touchstart', (e) => {
   sound.unlock();
-  if (!gameActive || player.menuOpen || activeLookTouchId !== null) return;
+  if (!gameActive || player.menuOpen) return;
+  e.preventDefault();
+  if (activeLookTouchId !== null) return;
   const t = e.changedTouches[0];
   activeLookTouchId = t.identifier;
   lastTouchX = t.clientX;
   lastTouchY = t.clientY;
-}, { passive: true });
+}, { passive: false });
 
 renderer.domElement.addEventListener('touchmove', (e) => {
   if (!gameActive || player.menuOpen || activeLookTouchId === null) return;
+  e.preventDefault();
   for (const t of e.changedTouches) {
     if (t.identifier === activeLookTouchId) {
       const dx = t.clientX - lastTouchX;
@@ -847,17 +928,19 @@ renderer.domElement.addEventListener('touchmove', (e) => {
       lastTouchX = t.clientX;
       lastTouchY = t.clientY;
 
-      const sensitivity = 0.004;
+      const sensitivity = 0.0048 * (config.mouseSensitivity || 1.0);
       player.yaw -= dx * sensitivity;
       player.pitch = Math.max(
         -Math.PI / 2 + 0.01,
         Math.min(Math.PI / 2 - 0.01, player.pitch - dy * sensitivity)
       );
-      handModel.swing();
+      camera.rotation.order = 'YXZ';
+      camera.rotation.y = player.yaw;
+      camera.rotation.x = player.pitch;
       break;
     }
   }
-}, { passive: true });
+}, { passive: false });
 
 function endLookTouch(e) {
   for (const t of e.changedTouches) {
@@ -920,8 +1003,25 @@ function createTouchControls() {
   mineBtn.addEventListener('touchstart', (ev) => {
     ev.preventDefault();
     if (!gameActive || player.menuOpen) return;
-    miner.isMining = true;
     handModel.swing();
+    const heldMeta = ITEMS[ui.getSelectedBlockId()];
+    const attackDmg = heldMeta?.damage || 4;
+    const hitMob = mobManager.tryHitMob(camera, (type, pos) => {
+      const mx = Math.floor(pos.x), my = Math.floor(pos.y), mz = Math.floor(pos.z);
+      if (type === 'pig' || type === 'cow' || type === 'sheep') {
+        const foodId = type === 'pig' ? 201 : type === 'cow' ? 208 : 202;
+        dropManager.spawn(mx, my, mz, foodId);
+        ui.addXp(0.22);
+      } else {
+        ui.addXp(0.48);
+      }
+      sound.playPickup();
+    }, attackDmg);
+    if (hitMob) {
+      sound.playBreak(2);
+      return;
+    }
+    miner.isMining = true;
   });
   const stopMine = (ev) => { ev.preventDefault(); miner.isMining = false; };
   mineBtn.addEventListener('touchend', stopMine);
@@ -933,7 +1033,20 @@ function createTouchControls() {
     triggerPlaceAction(true);
   });
 
-  pad.append(wBtn, aBtn, sBtn, dBtn, jumpBtn, mineBtn, placeBtn);
+  const invBtn = makeBtn('Inv', 'right:24px;bottom:184px;padding:10px 14px;');
+  invBtn.addEventListener('touchstart', (ev) => {
+    ev.preventDefault();
+    if (crafting.isOpen) crafting.close();
+    else crafting.open(false);
+  });
+
+  const chatBtn = makeBtn('/', 'right:88px;bottom:184px;padding:10px 14px;');
+  chatBtn.addEventListener('touchstart', (ev) => {
+    ev.preventDefault();
+    commandConsole.open('/');
+  });
+
+  pad.append(wBtn, aBtn, sBtn, dBtn, jumpBtn, mineBtn, placeBtn, invBtn, chatBtn);
   document.body.appendChild(pad);
 }
 

@@ -188,6 +188,11 @@ export class UI {
           div.appendChild(count);
         }
       }
+      div.addEventListener('click', () => {
+        this.selectedSlot = idx;
+        this.renderHotbar();
+      });
+      div.style.pointerEvents = 'auto';
       container.appendChild(div);
     });
     const current = this.hotbar[this.selectedSlot];

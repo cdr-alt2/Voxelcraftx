@@ -167,6 +167,9 @@ export class Player {
     }
 
     this.camera.position.set(this.position.x, this.position.y + 1.55, this.position.z);
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.y = this.yaw;
+    this.camera.rotation.x = this.pitch;
   }
 
   moveAndCollide(dt, inWater) {
