@@ -1,8 +1,12 @@
 import { CraftingUI, ITEMS } from './CraftingSystem.js';
+import { FurnaceUI, FURNACE_BLOCK_ID } from './FurnaceSystem.js';
+import { ChestUI, CHEST_BLOCK_ID } from './ChestSystem.js';
+import { WeatherManager } from './WeatherManager.js';
+import { DayNightCycle } from './DayNightCycle.js';
 import { CloudManager } from './CloudManager.js';
 import * as THREE from 'three';
 import { Config } from './Config.js';
-import { WorldGen } from './WorldGen.js';
+import { WorldGen, CHUNK_SIZE, CHUNK_HEIGHT, MIN_Y, MAX_Y } from './WorldGen.js';
 import { ChunkMesher } from './ChunkMesher.js';
 import { Player } from './Player.js';
 import { UI } from './UI.js';
@@ -41,22 +45,89 @@ function setKeybind(action, code) {
   localStorage.setItem(KEYBINDS_STORAGE_KEY, JSON.stringify(keybinds));
 }
 
-function triggerPlaceAction(openCraftingIfTable = true) {
+function triggerPlaceAction(interactWithBlocks = true) {
   if (!gameActive || player.menuOpen) return;
   const target = raycaster.hitResult;
-  if (!target?.hit) return;
 
-  if (openCraftingIfTable && target.blockId === CRAFTING_TABLE_ID) {
-    crafting.open(true);
-    return;
+  if (interactWithBlocks && target?.hit) {
+    if (target.blockId === CRAFTING_TABLE_ID) {
+      crafting.open(true);
+      return;
+    }
+    if (target.blockId === FURNACE_BLOCK_ID) {
+      furnace.open(target.x, target.y, target.z);
+      return;
+    }
+    if (target.blockId === CHEST_BLOCK_ID) {
+      chest.open(target.x, target.y, target.z);
+      return;
+    }
+    if (target.blockId >= 41 && target.blockId <= 44) {
+      // Toggle 2-block-tall Oak Door open <-> closed
+      const isTop = target.blockId === 42 || target.blockId === 44;
+      const isOpen = target.blockId === 43 || target.blockId === 44;
+      const bottomY = isTop ? target.y - 1 : target.y;
+      setBlockAtWorldPos(target.x, bottomY, target.z, isOpen ? 41 : 43, true);
+      setBlockAtWorldPos(target.x, bottomY + 1, target.z, isOpen ? 42 : 44, true);
+      sound.playDoor();
+      handModel.swing();
+      return;
+    }
   }
 
   const placeId = ui.getSelectedBlockId();
   const itemMeta = ITEMS[placeId];
+
+  // Eat held food (works with [F] or Right-Click, even when looking at the sky)
+  if (placeId > 0 && itemMeta?.edible) {
+    if (ui.eat(itemMeta.hunger || 2, itemMeta.saturation || 1.2)) {
+      if (player.gamemode === 'survival') ui.consumeSelectedBlock();
+      sound.playPickup();
+      handModel.swing();
+      return;
+    }
+  }
+
+  if (!target?.hit) return;
+
   if (placeId > 0 && itemMeta?.isBlock) {
     const px = target.x + target.nx;
     const py = target.y + target.ny;
     const pz = target.z + target.nz;
+    // Prevent placing into any already-occupied space (including torches!)
+    if (getBlockAtWorldPos(px, py, pz) !== 0) return;
+
+    // Special torch placement: attaches to floor (33) or walls (37..40), never ceilings
+    if (placeId === 33) {
+      if (target.ny === -1) return;
+      // Don't attach a torch onto another torch
+      if (target.blockId === 33 || (target.blockId >= 37 && target.blockId <= 40)) return;
+      let torchId = 33;
+      if (target.ny === 0) {
+        if (target.nx === 1) torchId = 37;
+        else if (target.nx === -1) torchId = 38;
+        else if (target.nz === 1) torchId = 39;
+        else if (target.nz === -1) torchId = 40;
+      }
+      setBlockAtWorldPos(px, py, pz, torchId, true);
+      if (player.gamemode === 'survival') ui.consumeSelectedBlock();
+      sound.playPlace(33);
+      handModel.swing();
+      return;
+    }
+
+    // 2-block-tall Oak Door placement
+    if (placeId === 41) {
+      if (getBlockAtWorldPos(px, py + 1, pz) !== 0) return;
+      if (player.overlapsBlock(px, py, pz) || player.overlapsBlock(px, py + 1, pz)) return;
+      setBlockAtWorldPos(px, py, pz, 41, true);
+      setBlockAtWorldPos(px, py + 1, pz, 42, true);
+      if (player.gamemode === 'survival') ui.consumeSelectedBlock();
+      sound.playPlace(41);
+      handModel.swing();
+      return;
+    }
+
     if (!player.overlapsBlock(px, py, pz)) {
       setBlockAtWorldPos(px, py, pz, placeId, true);
       if (player.gamemode === 'survival') ui.consumeSelectedBlock();
@@ -68,8 +139,6 @@ function triggerPlaceAction(openCraftingIfTable = true) {
 
 const config = new Config();
 if (config.renderDistance > 6) config.setRenderDistance(5);
-config.chunkUpdatesPerFrame = parseInt(localStorage.getItem('chunkUpdatesPerFrame')) || 2;
-config.maxMobs = localStorage.getItem('maxMobs') !== null ? parseInt(localStorage.getItem('maxMobs')) : 8;
 
 const scene = new THREE.Scene();
 const SKY_COLOR = 0x87CEEB;
@@ -95,34 +164,44 @@ const sound = new SoundManager();
 const saveManager = new SaveManager();
 
 function getBlockAtWorldPos(wx, wy, wz) {
-  if (wy < 0 || wy >= 64) return 0;
+  const ly = wy - MIN_Y;
+  if (ly < 0 || ly >= CHUNK_HEIGHT) return 0;
   const cx = Math.floor(wx / 16);
   const cz = Math.floor(wz / 16);
   const chunk = chunks.get(`${cx},${cz}`);
   if (!chunk) return 1;
   const lx = ((wx % 16) + 16) % 16;
   const lz = ((wz % 16) + 16) % 16;
-  return chunk.data[lx * 64 * 16 + wy * 16 + lz];
+  return chunk.data[lx * CHUNK_HEIGHT * 16 + ly * 16 + lz];
 }
 
 function buildChunkMeshes(cx, cz, chunk) {
   if (!chunk) return;
-  const { opaqueGeo, waterGeo, tableTopGeo, tableSideGeo } = mesher.generateGeometries(
-    chunk.data, cx, cz, getBlockAtWorldPos, config.aoEnabled, true
+  const neighbors = {
+    nxNeg: chunks.get(`${cx - 1},${cz}`)?.data || null,
+    nxPos: chunks.get(`${cx + 1},${cz}`)?.data || null,
+    nzNeg: chunks.get(`${cx},${cz - 1}`)?.data || null,
+    nzPos: chunks.get(`${cx},${cz + 1}`)?.data || null
+  };
+  const { opaqueGeo, waterGeo, tableTopGeo, tableSideGeo, hasWater, hasTableTop, hasTableSide } = mesher.generateGeometries(
+    chunk.data, cx, cz, getBlockAtWorldPos, config.aoEnabled, true, config.fancyLeaves, neighbors
   );
   if (chunk.opaqueMesh) {
     chunk.opaqueMesh.geometry.dispose();
     chunk.waterMesh.geometry.dispose();
     chunk.opaqueMesh.geometry = opaqueGeo;
     chunk.waterMesh.geometry = waterGeo;
+    chunk.waterMesh.visible = hasWater;
 
     if (chunk.tableTopMesh) {
       chunk.tableTopMesh.geometry.dispose();
       chunk.tableTopMesh.geometry = tableTopGeo;
+      chunk.tableTopMesh.visible = hasTableTop;
     }
     if (chunk.tableSideMesh) {
       chunk.tableSideMesh.geometry.dispose();
       chunk.tableSideMesh.geometry = tableSideGeo;
+      chunk.tableSideMesh.visible = hasTableSide;
     }
   } else {
     const opaqueMesh = new THREE.Mesh(opaqueGeo, mesher.opaqueMaterial);
@@ -130,10 +209,14 @@ function buildChunkMeshes(cx, cz, chunk) {
     const tableTopMesh = new THREE.Mesh(tableTopGeo, mesher.tableTopMaterial);
     const tableSideMesh = new THREE.Mesh(tableSideGeo, mesher.tableSideMaterial);
 
-    opaqueMesh.position.set(cx * 16, 0, cz * 16);
-    waterMesh.position.set(cx * 16, 0, cz * 16);
-    tableTopMesh.position.set(cx * 16, 0, cz * 16);
-    tableSideMesh.position.set(cx * 16, 0, cz * 16);
+    opaqueMesh.position.set(cx * 16, MIN_Y, cz * 16);
+    waterMesh.position.set(cx * 16, MIN_Y, cz * 16);
+    tableTopMesh.position.set(cx * 16, MIN_Y, cz * 16);
+    tableSideMesh.position.set(cx * 16, MIN_Y, cz * 16);
+
+    waterMesh.visible = hasWater;
+    tableTopMesh.visible = hasTableTop;
+    tableSideMesh.visible = hasTableSide;
 
     scene.add(opaqueMesh);
     scene.add(waterMesh);
@@ -149,7 +232,8 @@ function buildChunkMeshes(cx, cz, chunk) {
 }
 
 function setBlockAtWorldPos(wx, wy, wz, newId, broadcast = true) {
-  if (wy < 1 || wy >= 64) return;
+  const ly = wy - MIN_Y;
+  if (ly < 1 || ly >= CHUNK_HEIGHT) return;
   const cx = Math.floor(wx / 16);
   const cz = Math.floor(wz / 16);
   const key = `${cx},${cz}`;
@@ -157,7 +241,7 @@ function setBlockAtWorldPos(wx, wy, wz, newId, broadcast = true) {
   if (!chunk) return;
   const lx = ((wx % 16) + 16) % 16;
   const lz = ((wz % 16) + 16) % 16;
-  chunk.data[lx * 64 * 16 + wy * 16 + lz] = newId;
+  chunk.data[lx * CHUNK_HEIGHT * 16 + ly * 16 + lz] = newId;
   modifiedChunkKeys.add(key);
 
   buildChunkMeshes(cx, cz, chunk);
@@ -174,21 +258,128 @@ function setBlockAtWorldPos(wx, wy, wz, newId, broadcast = true) {
 const player = new Player(camera, renderer.domElement, config, getBlockAtWorldPos);
 const raycaster = new VoxelRaycaster(scene, getBlockAtWorldPos);
 const dropManager = new DroppedItemManager(scene, mesher.atlas, getBlockAtWorldPos);
-const mobManager = new MobManager(scene, getBlockAtWorldPos);
+const weather = new WeatherManager(scene, getBlockAtWorldPos);
+
+function handleCreeperExplosion(pos, radius) {
+  sound.playExplosion();
+  const cx0 = Math.floor(pos.x);
+  const cy0 = Math.floor(pos.y);
+  const cz0 = Math.floor(pos.z);
+  const rCeil = Math.ceil(radius);
+  const dirtyKeys = new Set();
+
+  for (let dx = -rCeil; dx <= rCeil; dx++) {
+    for (let dy = -rCeil; dy <= rCeil; dy++) {
+      for (let dz = -rCeil; dz <= rCeil; dz++) {
+        if (dx * dx + dy * dy + dz * dz > radius * radius) continue;
+        const wx = cx0 + dx;
+        const wy = cy0 + dy;
+        const wz = cz0 + dz;
+        const ly = wy - MIN_Y;
+        if (ly < 1 || ly >= CHUNK_HEIGHT) continue;
+        const bId = getBlockAtWorldPos(wx, wy, wz);
+        if (bId === 0 || bId === 7 || bId === 8) continue;
+
+        if (bId === FURNACE_BLOCK_ID) {
+          for (const it of furnace.removeFurnace(wx, wy, wz)) {
+            for (let k = 0; k < it.count; k++) dropManager.spawn(wx, wy, wz, it.id);
+          }
+        } else if (bId === CHEST_BLOCK_ID) {
+          for (const it of chest.removeChest(wx, wy, wz)) {
+            for (let k = 0; k < it.count; k++) dropManager.spawn(wx, wy, wz, it.id);
+          }
+        } else if (Math.random() < 0.35) {
+          const dropId = bId === 3 ? 14 : (bId >= 37 && bId <= 40 ? 33 : bId);
+          dropManager.spawn(wx, wy, wz, dropId);
+        }
+
+        const chX = Math.floor(wx / 16);
+        const chZ = Math.floor(wz / 16);
+        const key = `${chX},${chZ}`;
+        const chunk = chunks.get(key);
+        if (chunk) {
+          const lx = ((wx % 16) + 16) % 16;
+          const lz = ((wz % 16) + 16) % 16;
+          chunk.data[lx * CHUNK_HEIGHT * 16 + ly * 16 + lz] = 0;
+          modifiedChunkKeys.add(key);
+          dirtyKeys.add(key);
+          if (lx === 0) dirtyKeys.add(`${chX - 1},${chZ}`);
+          if (lx === 15) dirtyKeys.add(`${chX + 1},${chZ}`);
+          if (lz === 0) dirtyKeys.add(`${chX},${chZ - 1}`);
+          if (lz === 15) dirtyKeys.add(`${chX},${chZ + 1}`);
+          if (typeof net !== 'undefined') net.sendBlockChange(wx, wy, wz, 0);
+        }
+      }
+    }
+  }
+
+  for (const key of dirtyKeys) {
+    const [chX, chZ] = key.split(',').map(Number);
+    buildChunkMeshes(chX, chZ, chunks.get(key));
+  }
+
+  // Distance-scaled blast damage & strong knockback to player
+  const pdx = player.position.x - pos.x;
+  const pdy = (player.position.y + 0.9) - pos.y;
+  const pdz = player.position.z - pos.z;
+  const pDist = Math.hypot(pdx, pdy, pdz);
+  const blastReach = 6.8;
+  if (pDist < blastReach) {
+    const factor = 1 - pDist / blastReach;
+    const inv = 1 / (pDist || 0.5);
+    player.velocity.x += pdx * inv * 13 * factor;
+    player.velocity.y += Math.max(4.5, (pdy * inv + 0.6) * 9 * factor);
+    player.velocity.z += pdz * inv * 13 * factor;
+    if (player.gamemode === 'survival') {
+      const dmg = Math.max(2, Math.round(14 * factor));
+      ui.damage(dmg);
+      sound.playHurt();
+    }
+  }
+}
+
+const mobManager = new MobManager(scene, getBlockAtWorldPos, {
+  onPlayerHit: (dmg, kb) => {
+    if (player.gamemode !== 'survival') return;
+    ui.damage(dmg);
+    sound.playHurt();
+    if (kb) {
+      player.velocity.x += kb.x;
+      player.velocity.y = Math.max(player.velocity.y, kb.y);
+      player.velocity.z += kb.z;
+    }
+  },
+  onArrowShoot: () => sound.playBowShoot(),
+  onCreeperFuse: () => sound.playFuse(),
+  onCreeperExplode: (pos, radius) => handleCreeperExplosion(pos, radius)
+});
+
 const handModel = new HandViewModel(camera, mesher.atlas);
 const miner = new MiningController(scene);
 const clouds = new CloudManager(scene);
+clouds.mesh.visible = config.cloudsEnabled;
+weather.enabled = config.weatherEnabled;
+// 10-minute day + 10-minute night = 1200s full cycle
+const dayNight = new DayNightCycle(scene, { cycleDuration: 1200, startTime: 0.18 });
+
+function updateDayNightAndFog(dt = 0) {
+  const rainIntensity = weather.update(dt, player.position);
+  const result = dayNight.update(dt, player.position, {
+    fogEnabled: config.fogEnabled,
+    renderDistance: config.renderDistance,
+    eyesUnderwater: player.eyesUnderwater,
+    rainIntensity
+  });
+  mesher.opaqueMaterial.color.copy(result.terrainTint);
+  mesher.waterMaterial.color.copy(result.terrainTint);
+  mesher.tableTopMaterial.color.copy(result.terrainTint);
+  mesher.tableSideMaterial.color.copy(result.terrainTint);
+  mobManager.setAmbientTint(result.terrainTint);
+  return result.daylight;
+}
 
 function updateFog() {
-  if (player.eyesUnderwater) {
-    scene.background.setHex(WATER_FOG_COLOR);
-    scene.fog = new THREE.Fog(WATER_FOG_COLOR, 1, 18);
-  } else {
-    scene.background.setHex(SKY_COLOR);
-    scene.fog = config.fogEnabled
-      ? new THREE.Fog(SKY_COLOR, config.renderDistance * 8, config.renderDistance * 16)
-      : null;
-  }
+  updateDayNightAndFog(0);
 }
 
 const ui = new UI(config, {
@@ -204,14 +395,25 @@ const ui = new UI(config, {
     config.save();
     for (const chunk of chunks.values()) chunk.dirty = true;
   },
-  onFpsCapChange: (val) => config.setFpsCap(val),
-  onChunkUpdatesChange: (val) => {
-    config.chunkUpdatesPerFrame = val;
-    localStorage.setItem('chunkUpdatesPerFrame', val.toString());
+  onFancyLeavesToggle: (active) => {
+    config.fancyLeaves = active;
+    config.save();
+    for (const chunk of chunks.values()) chunk.dirty = true;
   },
+  onCloudsToggle: (active) => {
+    config.cloudsEnabled = active;
+    config.save();
+    clouds.mesh.visible = active;
+  },
+  onWeatherToggle: (active) => {
+    config.weatherEnabled = active;
+    config.save();
+    weather.enabled = active;
+  },
+  onFpsCapChange: (val) => config.setFpsCap(val),
+  onChunkUpdatesChange: (val) => config.setChunkUpdatesPerFrame(val),
   onMaxMobsChange: (val) => {
-    config.maxMobs = val;
-    localStorage.setItem('maxMobs', val.toString());
+    config.setMaxMobs(val);
     while (mobManager.mobs.length > val) {
       const m = mobManager.mobs.pop();
       scene.remove(m.group);
@@ -241,10 +443,15 @@ async function persistCurrentWorld() {
     pitch: player.pitch,
     health: ui.health,
     hunger: ui.hunger,
+    saturation: ui.saturation,
     xpLevel: ui.xpLevel,
     xpProgress: ui.xpProgress
   };
+  activeWorldData.timeOfDay = dayNight.timeOfDay;
   activeWorldData.hotbar = ui.hotbar;
+  activeWorldData.inventory = ui.inventory;
+  activeWorldData.furnaces = furnace.serialize();
+  activeWorldData.chests = chest.serialize();
   await saveManager.saveWorld(activeWorldData);
 }
 
@@ -269,6 +476,8 @@ function clearLoadedWorld() {
   modifiedChunkKeys.clear();
   for (const m of mobManager.mobs) scene.remove(m.group);
   mobManager.mobs.length = 0;
+  if (typeof furnace !== 'undefined') furnace.clear();
+  if (typeof chest !== 'undefined') chest.clear();
 }
 
 function applyGamemodeState(mode) {
@@ -280,16 +489,60 @@ function applyGamemodeState(mode) {
   if (xpWrap) xpWrap.style.visibility = mode === 'survival' ? 'visible' : 'hidden';
 }
 
+function ensureChunkLoaded(cx, cz) {
+  const key = `${cx},${cz}`;
+  if (!chunks.has(key)) {
+    const savedData = activeWorldData?.modifiedChunks?.[key];
+    const expectedLen = CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE;
+    const data = savedData && savedData.length === expectedLen
+      ? new Uint8Array(savedData)
+      : worldGen.generateChunk(cx, cz);
+    chunks.set(key, { data, opaqueMesh: null, waterMesh: null, dirty: true });
+  }
+  return chunks.get(key);
+}
+
+function findSafeSpawnY(wx, wz) {
+  const bx = Math.floor(wx);
+  const bz = Math.floor(wz);
+  ensureChunkLoaded(Math.floor(bx / 16), Math.floor(bz / 16));
+
+  const isSpawnableGround = (id) => (
+    id > 0 && id !== 7 && id !== 6 && id !== 17 && id !== 19 && id !== 21 &&
+    id !== 28 && id !== 33 && (id < 37 || id > 44)
+  );
+  const isClearSpace = (id) => (
+    id === 0 || id === 28 || id === 33 || (id >= 37 && id <= 40) || id === 43 || id === 44
+  );
+
+  for (let sy = MAX_Y - 3; sy > MIN_Y + 2; sy--) {
+    const ground = getBlockAtWorldPos(bx, sy, bz);
+    if (isSpawnableGround(ground)) {
+      const above1 = getBlockAtWorldPos(bx, sy + 1, bz);
+      const above2 = getBlockAtWorldPos(bx, sy + 2, bz);
+      if (isClearSpace(above1) && isClearSpace(above2)) {
+        return sy + 1.02;
+      }
+    }
+  }
+  return 65.02;
+}
+
 function startWorldSession(worldData) {
   sound.unlock();
+  screens?.hideAllMenus?.();
   clearLoadedWorld();
   activeWorldData = worldData;
   worldGen = new WorldGen(worldData.seed);
+  dayNight.timeOfDay = typeof worldData.timeOfDay === 'number' ? worldData.timeOfDay : 0.18;
 
+  const expectedChunkLen = CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE;
   if (worldData.modifiedChunks) {
     for (const [key, data] of Object.entries(worldData.modifiedChunks)) {
-      chunks.set(key, { data: new Uint8Array(data), opaqueMesh: null, waterMesh: null, dirty: true });
-      modifiedChunkKeys.add(key);
+      if (data && data.length === expectedChunkLen) {
+        chunks.set(key, { data: new Uint8Array(data), opaqueMesh: null, waterMesh: null, dirty: true });
+        modifiedChunkKeys.add(key);
+      }
     }
   }
 
@@ -297,13 +550,21 @@ function startWorldSession(worldData) {
 
   if (worldData.hotbar) {
     ui.hotbar = worldData.hotbar;
-    ui.renderHotbar();
   } else {
     for (let i = 0; i < ui.hotbar.length; i++) {
       ui.hotbar[i] = { id: 0, name: 'Empty', color: 'transparent', count: 0 };
     }
-    ui.renderHotbar();
   }
+  if (Array.isArray(worldData.inventory) && worldData.inventory.length === 27) {
+    ui.inventory = worldData.inventory;
+  } else {
+    for (let i = 0; i < ui.inventory.length; i++) {
+      ui.inventory[i] = { id: 0, name: 'Empty', color: 'transparent', count: 0 };
+    }
+  }
+  furnace.deserialize(worldData.furnaces);
+  chest.deserialize(worldData.chests);
+  ui.renderHotbar();
 
   if (worldData.player) {
     player.position.set(worldData.player.x, worldData.player.y, worldData.player.z);
@@ -315,14 +576,25 @@ function startWorldSession(worldData) {
     document.getElementById('mcXpFill').style.width = `${Math.round(ui.xpProgress * 100)}%`;
     ui.healAll();
     ui.health = worldData.player.health ?? 20;
+    ui.hunger = worldData.player.hunger ?? 20;
+    ui.saturation = worldData.player.saturation ?? 5.0;
     ui.damage(0);
+    ensureChunkLoaded(Math.floor(player.position.x / 16), Math.floor(player.position.z / 16));
+    // If saved position is floating high in mid-air or below ground (e.g. old world scale), snap safely to surface
+    const belowFeet = getBlockAtWorldPos(Math.floor(player.position.x), Math.floor(player.position.y - 0.5), Math.floor(player.position.z));
+    const atFeet = getBlockAtWorldPos(Math.floor(player.position.x), Math.floor(player.position.y), Math.floor(player.position.z));
+    if ((belowFeet === 0 && atFeet === 0) || atFeet > 0) {
+      player.position.y = findSafeSpawnY(player.position.x, player.position.z);
+    }
+    player.velocity.set(0, 0, 0);
+    player.fallDistance = 0;
     updateChunks(24);
   } else {
-    player.position.set(8.5, 42, 8.5);
+    const safeY = findSafeSpawnY(8.5, 8.5);
+    player.position.set(8.5, safeY, 8.5);
+    player.velocity.set(0, 0, 0);
+    player.fallDistance = 0;
     updateChunks(24);
-    let sy = 60;
-    while (sy > 18 && getBlockAtWorldPos(8, sy, 8) === 0) sy--;
-    player.position.set(8.5, sy + 1.05, 8.5);
     ui.healAll();
   }
 
@@ -334,13 +606,14 @@ function startWorldSession(worldData) {
 
 const screens = new ScreenManager(saveManager, {
   onOpenOptions: () => ui.openOptionsModal(),
+  onOpenMultiplayer: () => mpUI.open(),
   onStartWorld: (worldData) => startWorldSession(worldData),
   onRespawn: () => {
-    let sy = 60;
-    while (sy > 18 && getBlockAtWorldPos(8, sy, 8) === 0) sy--;
-    player.position.set(8.5, sy + 1.05, 8.5);
+    const safeY = findSafeSpawnY(8.5, 8.5);
+    player.position.set(8.5, safeY, 8.5);
     player.velocity.set(0, 0, 0);
     player.fallDistance = 0;
+    updateChunks(24);
     ui.healAll();
     player.menuOpen = false;
     gameActive = true;
@@ -423,7 +696,7 @@ const mpUI = new MultiplayerUI({
 });
 
 const commandConsole = new CommandConsole({
-  isMenuOpen: () => !gameActive || ui.optionsModal.classList.contains('visible') || mpUI.isOpen,
+  isMenuOpen: () => !gameActive || ui.optionsModal.classList.contains('visible') || mpUI.isOpen || crafting.isOpen || furnace.isOpen || chest.isOpen,
   onOpenStateChange: (isOpen) => {
     player.menuOpen = isOpen;
     if (isOpen) player.keys = {};
@@ -431,6 +704,20 @@ const commandConsole = new CommandConsole({
   getPlayerPos: () => player.position,
   getUsername: () => net.connected ? net.username : (mpUI.nameInput?.value?.trim() || 'Player'),
   onSendChat: (text) => net.sendChat(text),
+  onWeatherChange: (mode) => weather.setWeather(mode),
+  onTimeChange: (t) => { dayNight.timeOfDay = t === 'day' ? 0.22 : 0.72; },
+  onSummon: (mobType) => {
+    const fwd = new THREE.Vector3();
+    camera.getWorldDirection(fwd);
+    fwd.y = 0;
+    if (fwd.lengthSq() < 0.01) fwd.set(0, 0, -1);
+    fwd.normalize();
+    const sx = player.position.x + fwd.x * 6;
+    const sz = player.position.z + fwd.z * 6;
+    let sy = MAX_Y - 2;
+    while (sy > 62 && getBlockAtWorldPos(Math.floor(sx), sy, Math.floor(sz)) === 0) sy--;
+    mobManager.spawnType(mobType, { x: sx, y: sy + 1, z: sz });
+  },
   onHostRoom: (requestedCode) => {
     const code = (requestedCode || generateJoinCode()).toUpperCase();
     mpUI.codeInput.value = code;
@@ -457,22 +744,37 @@ const commandConsole = new CommandConsole({
     for (let i = 0; i < count; i++) ui.addBlockToInventory(id);
   },
   onClear: () => {
-    for (let i = 0; i < ui.hotbar.length; i++) {
-      ui.hotbar[i] = { id: 0, name: 'Empty', color: 'transparent', count: 0 };
-    }
-    ui.renderHotbar();
+    ui.clearAllSlots();
   },
   onHeal: () => ui.healAll(),
   onRespawn: () => ui.damage(20)
 });
 
 const crafting = new CraftingUI(ui, {
-  isBlocked: () => !gameActive || ui.optionsModal.classList.contains('visible') || commandConsole.isOpen || mpUI.isOpen,
+  isBlocked: () => !gameActive || ui.optionsModal.classList.contains('visible') || commandConsole.isOpen || mpUI.isOpen || furnace.isOpen || chest.isOpen,
   onStateChange: (isOpen) => {
     player.menuOpen = isOpen;
     if (isOpen) player.keys = {};
   },
   onCraftSuccess: () => sound.playPickup()
+});
+
+const furnace = new FurnaceUI(ui, {
+  isBlocked: () => !gameActive || ui.optionsModal.classList.contains('visible') || commandConsole.isOpen || mpUI.isOpen || crafting.isOpen || chest.isOpen,
+  onStateChange: (isOpen) => {
+    player.menuOpen = isOpen;
+    if (isOpen) player.keys = {};
+  },
+  onTakeOutput: () => sound.playPickup(),
+  onSmeltComplete: () => sound.playPickup()
+});
+
+const chest = new ChestUI(ui, {
+  isBlocked: () => !gameActive || ui.optionsModal.classList.contains('visible') || commandConsole.isOpen || mpUI.isOpen || crafting.isOpen || furnace.isOpen,
+  onStateChange: (isOpen) => {
+    player.menuOpen = isOpen;
+    if (isOpen) player.keys = {};
+  }
 });
 
 window.addEventListener('mouseup', (e) => {
@@ -489,10 +791,24 @@ window.addEventListener('mousedown', (e) => {
       sound.playBreak(2);
       return;
     }
+    const heldMeta = ITEMS[ui.getSelectedBlockId()];
+    const attackDmg = heldMeta?.damage || 4;
     const hitMob = mobManager.tryHitMob(camera, (type, pos) => {
-      dropManager.spawn(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z), type === 'pig' ? 4 : 6);
+      const mx = Math.floor(pos.x), my = Math.floor(pos.y), mz = Math.floor(pos.z);
+      if (type === 'pig' || type === 'cow' || type === 'sheep') {
+        const foodId = type === 'pig' ? 201 : type === 'cow' ? 208 : 202;
+        const dropCount = 1 + Math.floor(Math.random() * 2);
+        for (let d = 0; d < dropCount; d++) dropManager.spawn(mx, my, mz, foodId);
+        ui.addXp(0.22);
+      } else {
+        // Hostile mob kill XP + drops
+        ui.addXp(0.48);
+        if (type === 'zombie' && Math.random() < 0.25) dropManager.spawn(mx, my, mz, 110);
+        else if (type === 'skeleton') dropManager.spawn(mx, my, mz, 102);
+        else if (type === 'creeper') dropManager.spawn(mx, my, mz, 112);
+      }
       sound.playPickup();
-    });
+    }, attackDmg);
     if (hitMob) {
       sound.playBreak(2);
       return;
@@ -500,9 +816,6 @@ window.addEventListener('mousedown', (e) => {
     miner.isMining = true;
     return;
   }
-
-  const target = raycaster.hitResult;
-  if (!target.hit) return;
 
   if (e.button === 2) {
     triggerPlaceAction(!e.shiftKey);
@@ -564,7 +877,7 @@ window.addEventListener('keydown', (e) => {
 
   if (e.code === keybinds.place) {
     e.preventDefault();
-    triggerPlaceAction(true);
+    triggerPlaceAction(!e.shiftKey);
   }
 });
 
@@ -676,7 +989,10 @@ function updateChunks(budget = config.chunkUpdatesPerFrame) {
     const key = `${cx},${cz}`;
     if (isNew) {
       const savedData = activeWorldData?.modifiedChunks?.[key];
-      const data = savedData ? new Uint8Array(savedData) : worldGen.generateChunk(cx, cz);
+      const expectedLen = CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE;
+      const data = savedData && savedData.length === expectedLen
+        ? new Uint8Array(savedData)
+        : worldGen.generateChunk(cx, cz);
       chunks.set(key, { data, opaqueMesh: null, waterMesh: null, dirty: true });
       const n1 = chunks.get(`${cx - 1},${cz}`); if (n1) n1.dirty = true;
       const n2 = chunks.get(`${cx + 1},${cz}`); if (n2) n2.dirty = true;
@@ -706,12 +1022,14 @@ function animate(now) {
   if (gameActive) {
     const prevX = player.position.x;
     const prevZ = player.position.z;
+    player.canSprint = player.gamemode !== 'survival' || ui.hunger > 6;
     player.update(dt);
-    clouds.update(dt, player.position);
+    if (config.cloudsEnabled) clouds.update(dt, player.position);
+    const moved = Math.hypot(player.position.x - prevX, player.position.z - prevZ);
+    ui.updateSurvival(dt, player.isSprinting, moved, player.gamemode);
     const horizSpeed = Math.hypot(player.velocity.x, player.velocity.z);
     handModel.update(dt, ui.getSelectedBlockId(), horizSpeed, player.grounded, player.flyMode);
     if (!player.flyMode && (player.grounded || player.inWater)) {
-      const moved = Math.hypot(player.position.x - prevX, player.position.z - prevZ);
       stepDistance += moved;
       if (stepDistance > 2.4) {
         stepDistance = 0;
@@ -726,25 +1044,71 @@ function animate(now) {
       (target) => {
         const brokenId = target.blockId;
         setBlockAtWorldPos(target.x, target.y, target.z, 0, true);
-        if (player.gamemode === 'survival') dropManager.spawn(target.x, target.y, target.z, brokenId);
+        if (brokenId >= 41 && brokenId <= 44) {
+          // Break paired top/bottom half of the 2-block door
+          const otherY = (brokenId === 41 || brokenId === 43) ? target.y + 1 : target.y - 1;
+          const otherId = getBlockAtWorldPos(target.x, otherY, target.z);
+          if (otherId >= 41 && otherId <= 44) setBlockAtWorldPos(target.x, otherY, target.z, 0, true);
+        }
+        if (brokenId === FURNACE_BLOCK_ID) {
+          const contents = furnace.removeFurnace(target.x, target.y, target.z);
+          if (player.gamemode === 'survival') {
+            for (const item of contents) {
+              for (let c = 0; c < item.count; c++) {
+                dropManager.spawn(target.x, target.y, target.z, item.id);
+              }
+            }
+          }
+        } else if (brokenId === CHEST_BLOCK_ID) {
+          const contents = chest.removeChest(target.x, target.y, target.z);
+          if (player.gamemode === 'survival') {
+            for (const item of contents) {
+              for (let c = 0; c < item.count; c++) {
+                dropManager.spawn(target.x, target.y, target.z, item.id);
+              }
+            }
+          }
+        }
+        if (player.gamemode === 'survival') {
+          // XP ONLY from mining ores!
+          if (brokenId === 9) ui.addXp(0.18);       // Coal Ore
+          else if (brokenId === 10) ui.addXp(0.28); // Iron Ore
+          else if (brokenId === 29) ui.addXp(0.38); // Gold Ore
+          else if (brokenId === 11) ui.addXp(0.65); // Diamond Ore
+
+          if (brokenId === 3) {
+            dropManager.spawn(target.x, target.y, target.z, 14); // Stone -> Cobblestone
+          } else if (brokenId === 28) {
+            dropManager.spawn(target.x, target.y, target.z, 205); // Wheat Crops -> Wheat
+          } else if (brokenId === 6 && Math.random() < 0.14) {
+            dropManager.spawn(target.x, target.y, target.z, 207); // Oak Leaves -> Apple chance
+          } else if (brokenId >= 37 && brokenId <= 40) {
+            dropManager.spawn(target.x, target.y, target.z, 33); // Wall Torch -> Torch
+          } else if (brokenId >= 41 && brokenId <= 44) {
+            dropManager.spawn(target.x, target.y, target.z, 41); // Any Door half -> Oak Door
+          } else {
+            dropManager.spawn(target.x, target.y, target.z, brokenId);
+          }
+        }
         sound.playBreak(brokenId);
       },
       () => { if (!handModel.isSwinging) handModel.swing(); }
     );
+    furnace.update(dt);
     dropManager.update(dt, player.position, (id) => {
       ui.addBlockToInventory(id);
       sound.playPickup();
     });
+    const daylight = updateDayNightAndFog(dt);
     if (config.maxMobs > 0) {
-      mobManager.update(dt, player.position);
+      mobManager.update(dt, player.position, { daylight, gamemode: player.gamemode, maxMobs: config.maxMobs });
     }
     net.update(dt, player, ui.getSelectedBlockId(), handModel.isSwinging);
-    updateFog();
     updateChunks(config.chunkUpdatesPerFrame);
     renderer.render(scene, camera);
   }
 
-  if (now - lastHudUpdate > 250) {
+  if (config.showPerfHud && now - lastHudUpdate > 250) {
     lastHudUpdate = now;
     const modeLabel = player.gamemode.charAt(0).toUpperCase() + player.gamemode.slice(1);
     ui.updateStats({

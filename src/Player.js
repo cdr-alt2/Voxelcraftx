@@ -23,6 +23,8 @@ export class Player {
 
     this.fallDistance = 0;
     this.onFallDamage = null;
+    this.canSprint = true;
+    this.isSprinting = false;
 
     this.setupEventListeners();
   }
@@ -106,7 +108,9 @@ export class Player {
       this.fallDistance = 0;
     }
 
-    const sprint = this.keys['ShiftLeft'] && !this.flyMode && !this.inWater ? 1.55 : 1.0;
+    const wantsSprint = Boolean(this.keys['ShiftLeft'] && this.keys['KeyW'] && this.canSprint && !this.flyMode && !this.inWater);
+    this.isSprinting = wantsSprint;
+    const sprint = wantsSprint ? 1.55 : 1.0;
     const targetSpeed = (this.flyMode ? 15 : this.inWater ? 4.2 : 5.6) * sprint;
 
     let forward = 0;
@@ -224,7 +228,7 @@ export class Player {
       for (let y = minY; y <= maxY; y++) {
         for (let z = minZ; z <= maxZ; z++) {
           const id = this.getBlockAtWorldPos(x, y, z);
-          if (id > 0 && id !== 7) return true;
+          if (id > 0 && id !== 7 && id !== 28 && id !== 33 && (id < 37 || id > 40) && id !== 43 && id !== 44) return true;
         }
       }
     }

@@ -34,7 +34,7 @@ export class CloudManager {
       if (c.ox > 210) c.ox -= 420;
 
       const relZ = ((c.oz - playerPos.z + 210) % 420 + 420) % 420 - 210;
-      this.dummy.position.set(playerPos.x + c.ox, 74, playerPos.z + relZ);
+      this.dummy.position.set(playerPos.x + c.ox, 126, playerPos.z + relZ);
       this.dummy.scale.set(c.sx, 1, c.sz);
       this.dummy.updateMatrix();
       this.mesh.setMatrixAt(i, this.dummy.matrix);

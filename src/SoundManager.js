@@ -79,4 +79,30 @@ export class SoundManager {
   playPickup() {
     this.playTone(580, 980, 0.09, 'sine', 0.1);
   }
+
+  playBowShoot() {
+    this.playTone(420, 140, 0.14, 'triangle', 0.12);
+    this.playNoise(0.08, 1800, 0.09);
+  }
+
+  playFuse() {
+    this.playNoise(0.55, 2800, 0.14);
+    this.playTone(900, 1450, 0.45, 'sawtooth', 0.04);
+  }
+
+  playExplosion() {
+    this.playNoise(0.65, 160, 0.35);
+    this.playNoise(0.45, 420, 0.25);
+    this.playTone(110, 26, 0.55, 'sawtooth', 0.24);
+  }
+
+  playHurt() {
+    this.playTone(210, 95, 0.12, 'sawtooth', 0.14);
+    this.playNoise(0.09, 520, 0.12);
+  }
+
+  playDoor() {
+    this.playTone(220, 140, 0.09, 'triangle', 0.14);
+    this.playNoise(0.07, 650, 0.1);
+  }
 }

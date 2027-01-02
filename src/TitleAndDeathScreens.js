@@ -135,6 +135,7 @@ export class ScreenManager {
         <div class="mc-splash">Chromebook Edition!</div>
       </div>
       <button class="mc-btn" id="btnSingleplayer">Singleplayer</button>
+      <button class="mc-btn" id="btnTitleMultiplayer">Multiplayer (Join / Host Room)</button>
       <button class="mc-btn" id="btnTitleOptions">Options...</button>
     `;
 
@@ -201,6 +202,10 @@ export class ScreenManager {
       this.titleScreen.classList.add('hidden');
       this.worldSelectScreen.classList.remove('hidden');
       await this.refreshWorldList();
+    });
+
+    document.getElementById('btnTitleMultiplayer').addEventListener('click', () => {
+      this.callbacks.onOpenMultiplayer?.();
     });
 
     document.getElementById('btnTitleOptions').addEventListener('click', () => {
@@ -312,5 +317,12 @@ export class ScreenManager {
   showTitleScreen() {
     if (document.pointerLockElement) document.exitPointerLock();
     this.titleScreen.classList.remove('hidden');
+  }
+
+  hideAllMenus() {
+    this.titleScreen.classList.add('hidden');
+    this.worldSelectScreen.classList.add('hidden');
+    this.createWorldScreen.classList.add('hidden');
+    this.deathScreen.classList.remove('visible');
   }
 }

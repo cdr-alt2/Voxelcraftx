@@ -174,7 +174,31 @@ export class CommandConsole {
     const cmd = parts[0].toLowerCase();
 
     if (cmd === 'help') {
-      this.log('Commands: /host [code], /join <code> <url> [name], /gamemode <survival|creative|spectator>, /tp <x> <y> <z>, /give <block> [count], /clear, /heal, /kill', 'system');
+      this.log('Commands: /host, /join, /gamemode, /tp, /give, /weather <clear|rain>, /time <day|night>, /summon <zombie|skeleton|creeper>, /clear, /heal, /kill', 'system');
+    } else if (cmd === 'weather') {
+      const mode = (parts[1] || '').toLowerCase();
+      if (mode !== 'clear' && mode !== 'rain') {
+        this.log('Usage: /weather <clear|rain>', 'error');
+        return;
+      }
+      this.callbacks.onWeatherChange?.(mode);
+      this.log(`Changing weather to ${mode}`, 'system');
+    } else if (cmd === 'time') {
+      const t = (parts[1] || '').toLowerCase();
+      if (t !== 'day' && t !== 'night') {
+        this.log('Usage: /time <day|night>', 'error');
+        return;
+      }
+      this.callbacks.onTimeChange?.(t);
+      this.log(`Set time to ${t}`, 'system');
+    } else if (cmd === 'summon') {
+      const mob = (parts[1] || '').toLowerCase();
+      if (!['zombie', 'skeleton', 'creeper', 'pig', 'sheep', 'cow'].includes(mob)) {
+        this.log('Usage: /summon <zombie|skeleton|creeper|pig|sheep|cow>', 'error');
+        return;
+      }
+      this.callbacks.onSummon?.(mob);
+      this.log(`Summoned ${mob}`, 'system');
     } else if (cmd === 'host') {
       this.callbacks.onHostRoom?.(parts[1] || '');
     } else if (cmd === 'join') {
@@ -230,13 +254,28 @@ export class CommandConsole {
         wood: 5, oak_log: 5, log: 5,
         leaves: 6, oak_leaves: 6,
         bedrock: 8,
-        coal: 9, coal_ore: 9,
-        iron: 10, iron_ore: 10,
-        diamond: 11, diamond_ore: 11
+        coal_ore: 9,
+        iron_ore: 10,
+        diamond_ore: 11,
+        crafting_table: 12, table: 12,
+        furnace: 13,
+        cobble: 14, cobblestone: 14,
+        torch: 33, torches: 33,
+        chest: 36,
+        door: 41, oak_door: 41,
+        planks: 15, oak_planks: 15,
+        stick: 102, sticks: 102,
+        iron: 110, iron_ingot: 110,
+        diamond: 111,
+        coal: 112,
+        porkchop: 201, raw_porkchop: 201,
+        mutton: 202, raw_mutton: 202,
+        cooked_porkchop: 203,
+        cooked_mutton: 204
       };
       const id = map[blockName];
       if (!id) {
-        this.log(`Unknown block "${blockName}". Try: grass, dirt, stone, sand, wood, leaves, coal_ore, iron_ore, diamond_ore`, 'error');
+        this.log(`Unknown item "${blockName}". Try: wood, stone, crafting_table, furnace, coal_ore, iron_ore, diamond_ore, porkchop, mutton`, 'error');
         return;
       }
       this.callbacks.onGive?.(id, count);

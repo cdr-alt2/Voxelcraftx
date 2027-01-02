@@ -45,7 +45,7 @@ export class MultiplayerUI {
         border: 3px solid #000;
         box-shadow: inset 3px 3px 0 #fff, inset -3px -3px 0 #555;
         padding: 14px;
-        z-index: 1900;
+        z-index: 2200;
         font-family: monospace;
         color: #222;
         display: none;
